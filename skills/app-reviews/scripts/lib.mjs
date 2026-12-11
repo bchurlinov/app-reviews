@@ -259,3 +259,59 @@ export function parseApplePageReviews(html, country) {
   }
   return out;
 }
+
+// The iTunes reviews endpoint picks the country from this header, not from the URL: "<storefront>-<language>".
+const STOREFRONTS = {
+  us: '143441-1', gb: '143444-2', ca: '143455-6', au: '143460-2', ie: '143449-2', nz: '143461-2', in: '143467-2',
+  de: '143443-4', fr: '143442-3', es: '143454-8', it: '143450-7', nl: '143452-10', br: '143503-15', mx: '143468-28',
+  jp: '143462-9', kr: '143466-13', se: '143456-17', no: '143457-2', dk: '143458-2', fi: '143447-2', ch: '143459-57',
+  at: '143445-4', be: '143446-2', pl: '143478-2', pt: '143453-24', sg: '143464-2', za: '143472-2', ae: '143481-2',
+  mk: '143530-2',
+};
+
+export function appleStorefront(country) {
+  const sf = STOREFRONTS[String(country).toLowerCase()];
+  return sf ? `${sf},29` : null;
+}
+
+// Rows from the iTunes reviews endpoint. It gives no app version. Developer replies are not kept.
+export function parseAppleRows(json, country) {
+  const list = Array.isArray(json?.userReviewList) ? json.userReviewList : [];
+  return list
+    .filter((r) => r?.userReviewId && r.body && Number(r.rating) >= 1 && Number(r.rating) <= 5)
+    .map((r) => ({
+      store: 'apple', source: 'rows', id: String(r.userReviewId), rating: Number(r.rating),
+      title: r.title || '', text: r.body, version: '', date: r.date || '', author: r.name || '', country,
+    }));
+}
+
+// Page through the endpoint 100 at a time. A failure after the first page keeps what was already read.
+export async function collectAppleRows(getPage, limit, country) {
+  const all = [];
+  for (let start = 0; start < limit; start += 100) {
+    const end = Math.min(start + 100, limit);
+    let json;
+    try { json = await getPage(start, end); } catch (e) {
+      if (!start) throw e;
+      break;
+    }
+    all.push(...parseAppleRows(json, country));
+    if ((json?.userReviewList?.length ?? 0) < end - start) break;
+  }
+  return mergeReviews(all);
+}
+
+// Try review sources in order; an error or an empty answer moves on to the next one.
+export async function firstWithReviews(sources) {
+  for (const [source, fetchReviews] of sources) {
+    const reviews = await fetchReviews().catch(() => []);
+    if (reviews.length) return { reviews, source };
+  }
+  return { reviews: [], source: null };
+}
+
+// The server ignores cc (the header decides the country), but without it the URL is the same for every
+// country and the CDN can hand back another country's cached answer.
+export function appleRowsUrl(id, country, start, end) {
+  return `https://itunes.apple.com/WebObjects/MZStore.woa/wa/userReviewsRow?id=${id}&displayable-kind=11&startIndex=${start}&endIndex=${end}&sort=4&cc=${String(country).toLowerCase()}`;
+}

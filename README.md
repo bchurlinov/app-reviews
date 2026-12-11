@@ -59,8 +59,9 @@ Reports and data are saved in `./app-reviews/YYYY-MM-DD/<app>/` in your working 
 1. **Find the apps.** Names are matched through the iTunes Search API and Google Play search. App Store
    and Play IDs or URLs work too. If the Play match is from a different developer (an iPhone-only app
    with a same-name look-alike on Android), it's flagged and the agent checks before analysing it.
-2. **Fetch.** The 500 newest reviews per store. Apple's public feed stops at about 500 per country, so
-   when a country gives fewer than 300, more English-language storefronts are added automatically
+2. **Fetch.** The 500 newest reviews per store. App Store reviews come from the iTunes reviews endpoint,
+   then the RSS feed, then the public review pages, each used only when the one before gives nothing. When
+   a country gives fewer than 300, more English-language storefronts are added automatically
    (`--no-expand` turns this off; `--country us,gb,ca` picks them yourself).
 3. **Filter.** Reviews of 3★ or lower, plus any review with request phrasing ("I wish", "please add",
    "missing"…), duplicates removed.
@@ -78,14 +79,14 @@ node scripts/fetch_reviews.mjs "Calm" "Headspace" --country us --store both
 
 ## Limits
 
-- Only the newest reviews: about 500 per store and country. Older history isn't reachable through the
-  free feeds.
+- The newest reviews only, 500 per store and country by default (`--limit`).
 - Google Play reviews are fetched in English.
-- Apple's review feed is undocumented and sometimes returns nothing for every app (it has been mostly
-  empty since about August 2026). The skill detects this, flags "FEED UNAVAILABLE" and falls back to the
-  public App Store review pages: about 10 Apple-selected reviews per storefront (not the newest), of which
-  it keeps only the 1-3★ ones. Reports label that sample clearly. Loading more than the first page of
-  reviews would need Apple's private web API, which the skill deliberately does not use.
+- Both full App Store sources are undocumented and can break at any time. The reviews endpoint gives no
+  app version. If it and the RSS feed both come back empty, the skill flags "FEED UNAVAILABLE" and falls
+  back to the public review pages: about 10 Apple-selected reviews per storefront (not the newest), 1-3★
+  only. Apple's private web API is deliberately not used.
+- Neither store offers an official API for other developers' reviews. This is unofficial access and may
+  conflict with store terms.
 - The filter skips 4–5★ reviews that don't ask for anything, so the sample leans towards unhappy users
   by design. Reports say "share of kept reviews", not "share of all users".
 

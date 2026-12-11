@@ -6,7 +6,8 @@
 //   node fetch_reviews.mjs "Calm" "Headspace" [--country us | --country us,gb,ca]
 //                          [--store both|apple|google] [--limit 500] [--min-apple 300] [--no-expand]
 //                          [--out ./app-reviews]
-// The App Store feed returns at most ~500 reviews per country. When the listed countries give fewer
+// App Store reviews come from the iTunes reviews endpoint, then the RSS feed, then the public review
+// pages, each used only when the one before gives nothing. When the listed countries give fewer
 // than --min-apple App Store reviews, more English-language storefronts are added (gb, ca, au, ie, nz, in)
 // until the minimum is met, unless --no-expand is given.
 // Inputs may be names, App Store IDs/URLs, or Play package names/URLs.
@@ -18,6 +19,7 @@ import gplay from 'google-play-scraper';
 import {
   toDigest, computeStats, matchConfidence, parseInput, normalizeAppleEntries, slugify,
   developerMatch, formatDigestMd, mergeReviews, isAppleFeedDown, parseApplePageReviews,
+  appleStorefront, collectAppleRows, firstWithReviews, appleRowsUrl,
 } from './lib.mjs';
 
 const EXPAND_COUNTRIES = ['gb', 'ca', 'au', 'ie', 'nz', 'in'];
@@ -84,7 +86,24 @@ async function resolveApple(input, country) {
   };
 }
 
-async function fetchApple(id, country, limit) {
+// First choice: the endpoint the iTunes app used for its review list. Newest first, 100 per call.
+async function fetchAppleRows(id, country, limit) {
+  const storefront = appleStorefront(country);
+  if (!storefront) return [];
+  return collectAppleRows(async (start, end) => {
+    const url = appleRowsUrl(id, country, start, end);
+    const json = await withRetry(async () => {
+      const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (app-reviews skill)', 'X-Apple-Store-Front': storefront } });
+      if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+      return res.json();
+    }, 'apple reviews');
+    await sleep(500);
+    return json;
+  }, limit, country);
+}
+
+// Second choice: the RSS feed.
+async function fetchAppleFeed(id, country, limit) {
   const all = [];
   const pages = Math.min(10, Math.ceil(limit / 50));
   // The feed randomly serves an empty page (even page 1), so retry empties and only stop after two
@@ -105,7 +124,7 @@ async function fetchApple(id, country, limit) {
   return all.slice(0, limit);
 }
 
-// Fallback when the feed is down: the public reviews page of one storefront (about 10 Apple-selected
+// Last resort, when neither full source answers: the public reviews page of one storefront (about 10 Apple-selected
 // reviews, not the newest). Only 1-3 star reviews come back; see parseApplePageReviews.
 async function fetchApplePage(id, country, platform) {
   const url = `https://apps.apple.com/${country}/app/id${id}?see-all=reviews${platform ? `&platform=${platform}` : ''}`;
@@ -162,19 +181,24 @@ async function processApp(raw, opts, dateDir) {
         const queue = [...opts.countries];
         const extra = opts.expand ? EXPAND_COUNTRIES.filter((c) => !opts.countries.includes(c)) : [];
         const added = [];
+        const sources = {};
         while (queue.length || (extra.length && rv.length < opts.minApple)) {
           const c = queue.length ? queue.shift() : extra.shift();
           if (!opts.countries.includes(c)) added.push(c);
-          const got = await fetchApple(apple.id, c, opts.limit).catch(() => []);
+          const { reviews: got, source } = await firstWithReviews([
+            ['itunes reviews endpoint', () => fetchAppleRows(apple.id, c, opts.limit)],
+            ['rss feed', () => fetchAppleFeed(apple.id, c, opts.limit)],
+          ]);
+          if (source) sources[c] = source;
           const before = rv.length;
           rv = mergeReviews(rv, got);
           byCountry[c] = rv.length - before;
-          // Nothing at all from an app that has ratings: the feed is down, not thin. Topping up from
+          // Nothing at all from an app that has ratings: the sources are down, not thin. Topping up from
           // other countries would only repeat the empty answer, so stop adding countries.
           if (rv.length === 0 && isAppleFeedDown(0, apple.rating_count)) extra.length = 0;
         }
         reviews.push(...rv);
-        summary.stores.apple = { found: true, ...apple, fetched: rv.length, by_country: byCountry };
+        summary.stores.apple = { found: true, ...apple, fetched: rv.length, by_country: byCountry, source_by_country: sources };
         if (isAppleFeedDown(rv.length, apple.rating_count)) {
           summary.stores.apple.feed_unavailable = true;
           // Each storefront's page shows a different ~10 reviews, and the iPhone view of the first
@@ -194,12 +218,15 @@ async function processApp(raw, opts, dateDir) {
           }
           reviews.push(...pageRv);
           Object.assign(summary.stores.apple, { page_reviews: pageRv.length, page_by_country: pageBy });
-          summary.stores.apple.note = `FEED UNAVAILABLE: Apple's review feed returned no reviews although the app has ${Number(apple.rating_count).toLocaleString('en-US')} ratings. ` +
+          summary.stores.apple.note = `FEED UNAVAILABLE: Apple's reviews endpoint and RSS feed returned no reviews although the app has ${Number(apple.rating_count).toLocaleString('en-US')} ratings. ` +
             (pageRv.length
               ? `Fallback: ${pageRv.length} Apple-selected 1-3★ reviews from ${pages.length} public review pages (not newest; a small sample, not representative)`
               : 'The public review pages gave no 1-3★ reviews either, so App Store reviews are missing from this run');
-        } else if (added.length) {
-          summary.stores.apple.note = `only ${Object.entries(byCountry).filter(([c]) => opts.countries.includes(c)).reduce((a, [, n]) => a + n, 0)} App Store reviews in ${opts.countries.join(',')}; added ${added.join(',')} to reach ${rv.length}`;
+        } else {
+          summary.stores.apple.note = `from ${[...new Set(Object.values(sources))].join(' and ')}`;
+        }
+        if (rv.length && added.length) {
+          summary.stores.apple.note += `; only ${Object.entries(byCountry).filter(([c]) => opts.countries.includes(c)).reduce((a, [, n]) => a + n, 0)} App Store reviews in ${opts.countries.join(',')}; added ${added.join(',')} to reach ${rv.length}`;
         }
       }
     } catch (e) { summary.stores.apple = { found: false, error: e.message }; }
@@ -265,8 +292,8 @@ if (results.some((r) => r.stats.match_confidence === 'low')) {
 }
 const feedDown = results.filter((r) => r.stats.apple_feed_unavailable).map((r) => r.stats.app);
 if (feedDown.length) {
-  console.log(`WARNING: Apple's App Store review feed returned nothing for ${feedDown.join(', ')}, although these apps have ratings.`);
+  console.log(`WARNING: Apple's reviews endpoint and RSS feed returned nothing for ${feedDown.join(', ')}, although these apps have ratings.`);
   console.log('         App Store coverage falls back to Apple-selected 1-3★ reviews from the public review pages (a small');
   console.log('         sample, not the newest; tagged A-page in digest.md). Where that found none, results are Google Play only.');
-  console.log('         The feed is undocumented and goes empty at times; retry later for the full App Store sample.');
+  console.log('         Both are undocumented and can go empty; retry later for the full App Store sample.');
 }

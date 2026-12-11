@@ -31,8 +31,8 @@ node "$SKILL_DIR/scripts/fetch_reviews.mjs" "Calm" "Headspace" [--country us] [-
 
 - Inputs can be names, App Store IDs or URLs, Play package names or URLs. To pin one app on both
   stores, join the two: `"571800810|com.calm.android"`.
-- Defaults: US store, both stores, the 500 newest reviews per store (Apple's feed stops at about 500
-  per country).
+- Defaults: US store, both stores, the 500 newest reviews per store and country (`--limit` raises it
+  for the App Store reviews endpoint; the RSS fallback stops at about 500).
 - Use `--country` when the user names a market (`--country de`), or several (`--country us,gb,ca`).
   Google reviews are fetched in English.
 - Small samples are topped up automatically: if the listed countries give fewer than 300 App Store
@@ -55,16 +55,19 @@ read that output carefully:
   matched, show the `alternatives` from `stats.json`, and either re-run with `--store apple`, pin the
   right IDs, or ask them which app they meant. Don't analyse a low-confidence store until it's settled.
 - `NOT FOUND` in one store: say so in the report and carry on with the other store.
-- `FEED UNAVAILABLE` for the App Store (`apple_feed_unavailable: true` in `stats.json`): Apple's review
-  feed sent back nothing even though the app has ratings. This is the feed failing (it is undocumented
-  and sometimes goes empty for every app), not iPhone users having no complaints. The script then falls
-  back to the public App Store review pages (`apple_page_reviews` in `stats.json`, tagged `A-page` in
-  `digest.md`). These are reviews Apple chose to show, about 10 per storefront and not the newest, and the
-  script keeps only the 1-3★ ones. Tell the user at the start of your answer that the feed was down and
-  App Store input is a small Apple-selected sample. In the report, label the Source line, for example
-  "App Store: 26 Apple-selected 1-3★ reviews (feed unavailable; not newest)", tally `A-page` reviews like
-  any other but never present App Store shares or ★ averages as representative, and suggest re-running
-  later for the full sample. With no page reviews either, say App Store reviews are missing and report on
+- App Store source: `source_by_country` in `stats.json` says what answered, `itunes reviews endpoint`
+  (newest first, no app version) or `rss feed` (has versions). Name it on the report's Source line. With
+  the reviews endpoint, say that release trends come from Google Play only.
+- `FEED UNAVAILABLE` for the App Store (`apple_feed_unavailable: true` in `stats.json`): neither the
+  iTunes reviews endpoint nor the RSS feed sent anything back, though the app has ratings. Both are
+  undocumented and can go empty; this does not mean iPhone users have no complaints. The script then
+  falls back to the public App Store review pages (`apple_page_reviews` in `stats.json`, tagged `A-page`
+  in `digest.md`). These are reviews Apple chose to show, about 10 per storefront and not the newest, and
+  the script keeps only the 1-3★ ones. Tell the user at the start of your answer that the full sources
+  were down and App Store input is a small Apple-selected sample. In the report, label the Source line,
+  for example "App Store: 26 Apple-selected 1-3★ reviews (full sources unavailable; not newest)", tally
+  `A-page` reviews like any other but never present App Store shares or ★ averages as representative, and
+  suggest re-running later. With no page reviews either, say App Store reviews are missing and report on
   Google Play only. If there is no usable Google Play match as well, stop and say there is no review data
   to analyse rather than writing an empty report.
 - Very few reviews (under ~50 in total): say the evidence is thin rather than drawing strong conclusions.

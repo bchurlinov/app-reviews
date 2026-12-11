@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   isRequest, toDigest, computeStats, matchConfidence,
   parseInput, normalizeAppleEntries, slugify,
+  appleStorefront, parseAppleRows, collectAppleRows, firstWithReviews, appleRowsUrl,
 } from './lib.mjs';
 
 const r = (rating, text, extra = {}) => ({
@@ -190,4 +191,60 @@ test('parseApplePageReviews returns nothing for pages without review data', () =
 test('formatDigestMd marks App Store page reviews as A-page', () => {
   const md = formatDigestMd('Cal AI', [{ store: 'apple', source: 'page', rating: 1, title: 'Scam', text: 'Charged', date: '2026-03-31' }]);
   assert.match(md, /#1 \[A-page ★1 2026-03-31\] Scam — Charged/);
+});
+
+const row = (n, extra = {}) => ({ userReviewId: String(n), rating: 2, title: `T${n}`, body: `Body ${n}`, date: '2026-12-01T00:00:00Z', name: 'a', ...extra });
+
+test('appleStorefront gives the header value for known countries only', () => {
+  assert.equal(appleStorefront('us'), '143441-1,29');
+  assert.equal(appleStorefront('GB'), '143444-2,29');
+  assert.equal(appleStorefront('zz'), null);
+});
+
+test('parseAppleRows normalizes rows and skips unusable ones', () => {
+  const json = { userReviewList: [row(1, { developerResponse: { body: 'sorry' } }), row(2, { body: '' }), row(3, { rating: 0 }), { rating: 1, body: 'no id' }] };
+  assert.deepEqual(parseAppleRows(json, 'us'), [{
+    store: 'apple', source: 'rows', id: '1', rating: 2, title: 'T1', text: 'Body 1',
+    version: '', date: '2026-12-01T00:00:00Z', author: 'a', country: 'us',
+  }]);
+  assert.deepEqual(parseAppleRows({}, 'us'), []);
+  assert.deepEqual(parseAppleRows(null, 'us'), []);
+});
+
+test('collectAppleRows pages by 100 until a short page or the limit', async () => {
+  const pages = (total) => {
+    const calls = [];
+    return { calls, get: async (start, end) => { calls.push([start, end]); return { userReviewList: Array.from({ length: Math.max(0, Math.min(end, total) - start) }, (_, i) => row(start + i + 1)) }; } };
+  };
+  const short = pages(150);
+  assert.equal((await collectAppleRows(short.get, 500, 'us')).length, 150);
+  assert.deepEqual(short.calls, [[0, 100], [100, 200]]);
+  const capped = pages(1000);
+  assert.equal((await collectAppleRows(capped.get, 250, 'us')).length, 250);
+  assert.deepEqual(capped.calls, [[0, 100], [100, 200], [200, 250]]);
+});
+
+test('collectAppleRows keeps earlier pages when a later one fails', async () => {
+  const get = async (start, end) => {
+    if (start) throw new Error('HTTP 503');
+    return { userReviewList: Array.from({ length: end - start }, (_, i) => row(i + 1)) };
+  };
+  assert.equal((await collectAppleRows(get, 500, 'us')).length, 100);
+  await assert.rejects(collectAppleRows(async () => { throw new Error('HTTP 400'); }, 500, 'us'), /HTTP 400/);
+});
+
+test('firstWithReviews takes the first source that returns anything', async () => {
+  const used = [];
+  const src = (name, fn) => [name, async () => { used.push(name); return fn(); }];
+  const got = await firstWithReviews([src('rows', () => { throw new Error('x'); }), src('rss', () => []), src('other', () => [1]), src('never', () => [2])]);
+  assert.deepEqual(got, { reviews: [1], source: 'other' });
+  assert.deepEqual(used, ['rows', 'rss', 'other']);
+  assert.deepEqual(await firstWithReviews([src('rows', () => [])]), { reviews: [], source: null });
+});
+
+// Apple's CDN can answer one country's request with another's cached response when only the header differs.
+test('appleRowsUrl differs by country', () => {
+  const us = appleRowsUrl('123456', 'us', 0, 100);
+  assert.notEqual(us, appleRowsUrl('123456', 'gb', 0, 100));
+  assert.match(us, /userReviewsRow\?id=123456&.*startIndex=0&endIndex=100&sort=4&cc=us$/);
 });
