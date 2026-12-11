@@ -77,6 +77,8 @@ node scripts/fetch_reviews.mjs "Calm" "Headspace" --country us --store both
 - Only the newest reviews: about 500 per store and country. Older history isn't reachable through the
   free feeds.
 - Google Play reviews are fetched in English.
+- Apple's review feed is undocumented and sometimes returns nothing for every app (throttling, or Apple
+  winding it down). The skill detects this, flags "FEED UNAVAILABLE" and reports on Google Play only.
 - The filter skips 4–5★ reviews that don't ask for anything, so the sample leans towards unhappy users
   by design. Reports say "share of kept reviews", not "share of all users".
 

@@ -54,6 +54,13 @@ read that output carefully:
   matched, show the `alternatives` from `stats.json`, and either re-run with `--store apple`, pin the
   right IDs, or ask them which app they meant. Don't analyse a low-confidence store until it's settled.
 - `NOT FOUND` in one store: say so in the report and carry on with the other store.
+- `FEED UNAVAILABLE` for the App Store (`apple_feed_unavailable: true` in `stats.json`): Apple's review
+  feed sent back nothing even though the app has ratings. This is the feed failing (it is undocumented
+  and sometimes goes empty for every app, through throttling or Apple switching it off), not iPhone users
+  having no complaints. Tell the user at the start of your answer, label the report's Source line
+  "Google Play only: App Store feed unavailable", never describe App Store sentiment from silence, and
+  suggest re-running later or from another network. If the app has no usable Google Play match either,
+  stop and say there is no review data to analyse rather than writing an empty report.
 - Very few reviews (under ~50 in total): say the evidence is thin rather than drawing strong conclusions.
 
 ## 3. Read the digest and tally themes

@@ -17,7 +17,7 @@ import path from 'node:path';
 import gplay from 'google-play-scraper';
 import {
   toDigest, computeStats, matchConfidence, parseInput, normalizeAppleEntries, slugify,
-  developerMatch, formatDigestMd, mergeReviews,
+  developerMatch, formatDigestMd, mergeReviews, isAppleFeedDown,
 } from './lib.mjs';
 
 const EXPAND_COUNTRIES = ['gb', 'ca', 'au', 'ie', 'nz', 'in'];
@@ -160,10 +160,18 @@ async function processApp(raw, opts, dateDir) {
           const before = rv.length;
           rv = mergeReviews(rv, got);
           byCountry[c] = rv.length - before;
+          // Nothing at all from an app that has ratings: the feed is down, not thin. Topping up from
+          // other countries would only repeat the empty answer, so stop adding countries.
+          if (rv.length === 0 && isAppleFeedDown(0, apple.rating_count)) extra.length = 0;
         }
         reviews.push(...rv);
         summary.stores.apple = { found: true, ...apple, fetched: rv.length, by_country: byCountry };
-        if (added.length) summary.stores.apple.note = `only ${Object.entries(byCountry).filter(([c]) => opts.countries.includes(c)).reduce((a, [, n]) => a + n, 0)} App Store reviews in ${opts.countries.join(',')}; added ${added.join(',')} to reach ${rv.length}`;
+        if (isAppleFeedDown(rv.length, apple.rating_count)) {
+          summary.stores.apple.feed_unavailable = true;
+          summary.stores.apple.note = `FEED UNAVAILABLE: Apple's review feed returned no reviews although the app has ${Number(apple.rating_count).toLocaleString('en-US')} ratings. App Store reviews are missing from this run`;
+        } else if (added.length) {
+          summary.stores.apple.note = `only ${Object.entries(byCountry).filter(([c]) => opts.countries.includes(c)).reduce((a, [, n]) => a + n, 0)} App Store reviews in ${opts.countries.join(',')}; added ${added.join(',')} to reach ${rv.length}`;
+        }
       }
     } catch (e) { summary.stores.apple = { found: false, error: e.message }; }
   }
@@ -199,6 +207,7 @@ async function processApp(raw, opts, dateDir) {
     if (r.length) stats.by_store[store] = computeStats(r, digest.filter((x) => x.store === store));
   }
   stats.match_confidence = Object.values(summary.stores).some((s) => s.found && s.confidence === 'low') ? 'low' : 'high';
+  stats.apple_feed_unavailable = Boolean(summary.stores.apple?.feed_unavailable);
 
   const write = (f, d) => fs.writeFile(path.join(dir, f), JSON.stringify(d, null, 2));
   await Promise.all([
@@ -223,4 +232,10 @@ for (const app of opts.apps) results.push(await processApp(app, opts, dateDir));
 console.log(`\nDone. Output folder: ${path.resolve(dateDir)}`);
 if (results.some((r) => r.stats.match_confidence === 'low')) {
   console.log('WARNING: at least one app matched with LOW confidence. Check the titles above before analysing.');
+}
+const feedDown = results.filter((r) => r.stats.apple_feed_unavailable).map((r) => r.stats.app);
+if (feedDown.length) {
+  console.log(`WARNING: Apple's App Store review feed returned nothing for ${feedDown.join(', ')}, although these apps have ratings.`);
+  console.log('         Results cover Google Play only. The feed is undocumented and goes empty at times (throttling or');
+  console.log('         Apple switching it off); retry later or from another network.');
 }

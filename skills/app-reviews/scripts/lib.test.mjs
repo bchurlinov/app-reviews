@@ -108,7 +108,7 @@ test('formatDigestMd writes one numbered line per review with REQ marker', () =>
   assert.match(md, /#2 \[G ★5 2026-12-02 REQ\] I wish it had a widget/);
 });
 
-import { mergeReviews, extractQuotes, tallyThemes, formatTallyMd } from './lib.mjs';
+import { mergeReviews, extractQuotes, tallyThemes, formatTallyMd, isAppleFeedDown } from './lib.mjs';
 
 test('mergeReviews drops the same review seen in two countries', () => {
   const a = [{ store: 'apple', id: '1', text: 'x' }, { store: 'apple', id: '2', text: 'y' }];
@@ -141,6 +141,14 @@ test('tallyThemes counts ids, splits stores, finds the usual star rating and bad
   assert.equal(t.unassigned, 0);
   const md = formatTallyMd(t);
   assert.match(md, /\| 1 \| Crashes \| 3 \| 75\.0% \| A 2 \/ G 1 \| 1★ \|/);
+});
+
+test('isAppleFeedDown: zero reviews from an app that has ratings means the feed is down', () => {
+  assert.equal(isAppleFeedDown(0, 379225), true);
+  assert.equal(isAppleFeedDown(0, 50), true);
+  assert.equal(isAppleFeedDown(0, 12), false); // a tiny app can truly have no written reviews
+  assert.equal(isAppleFeedDown(0, undefined), false);
+  assert.equal(isAppleFeedDown(40, 379225), false);
 });
 
 test('formatDigestMd shows the App Store country only when several were fetched', () => {

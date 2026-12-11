@@ -215,3 +215,10 @@ export function formatTallyMd(t) {
     '',
   ].join('\n');
 }
+
+// Apple's review feed sometimes answers with a valid but empty feed for every app (throttling or the
+// feed being switched off). An app with 50+ ratings that yields zero reviews is treated as "feed down"
+// rather than "no reviews", so the caller can warn instead of reporting silence.
+export function isAppleFeedDown(fetched, ratingCount) {
+  return fetched === 0 && Number(ratingCount) >= 50;
+}
