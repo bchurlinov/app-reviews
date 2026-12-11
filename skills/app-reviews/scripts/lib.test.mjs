@@ -65,6 +65,8 @@ test('matchConfidence', () => {
 
 test('parseInput handles ids, urls, package names and plain names', () => {
   assert.deepEqual(parseInput('571800810'), { apple_id: '571800810' });
+  assert.deepEqual(parseInput('id571800810'), { apple_id: '571800810' });
+  assert.deepEqual(parseInput(' ID571800810 '), { apple_id: '571800810' });
   assert.deepEqual(parseInput('https://apps.apple.com/us/app/calm/id571800810'), { apple_id: '571800810' });
   assert.deepEqual(parseInput('https://play.google.com/store/apps/details?id=com.calm.android&hl=en'), { google_id: 'com.calm.android' });
   assert.deepEqual(parseInput('com.calm.android'), { google_id: 'com.calm.android' });

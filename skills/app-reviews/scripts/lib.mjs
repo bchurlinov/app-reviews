@@ -76,7 +76,7 @@ export function matchConfidence(query, title) {
 export function parseInput(raw) {
   const s = String(raw).trim();
   let m;
-  if (/^\d{6,}$/.test(s)) return { apple_id: s };
+  if ((m = s.match(/^(?:id)?(\d{6,})$/i))) return { apple_id: m[1] };
   if ((m = s.match(/apps\.apple\.com\/.*?\/id(\d+)/i))) return { apple_id: m[1] };
   if ((m = s.match(/play\.google\.com\/.*[?&]id=([\w.]+)/i))) return { google_id: m[1] };
   if (/^[a-z][\w]*(\.[\w]+)+$/i.test(s) && !/\s/.test(s)) return { google_id: s };
