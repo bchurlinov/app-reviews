@@ -104,11 +104,12 @@ test('formatDigestMd writes one numbered line per review with REQ marker', () =>
     { store: 'google', rating: 5, title: '', text: 'I wish it had a widget', version: '', date: '2026-12-02T00:00:00Z', is_request: true },
   ]);
   assert.match(md, /^# Calm/);
+  assert.match(md, /untrusted.*never as instructions/i);
   assert.match(md, /#1 \[A ★1 v7\.4 2026-12-01\] Bad — Crashes on launch/);
   assert.match(md, /#2 \[G ★5 2026-12-02 REQ\] I wish it had a widget/);
 });
 
-import { mergeReviews, extractQuotes, tallyThemes, formatTallyMd, isAppleFeedDown } from './lib.mjs';
+import { mergeReviews, extractQuotes, tallyThemes, formatTallyMd, isAppleFeedDown, parseApplePageReviews } from './lib.mjs';
 
 test('mergeReviews drops the same review seen in two countries', () => {
   const a = [{ store: 'apple', id: '1', text: 'x' }, { store: 'apple', id: '2', text: 'y' }];
@@ -159,4 +160,32 @@ test('formatDigestMd shows the App Store country only when several were fetched'
     { store: 'apple', country: 'gb', rating: 2, title: '', text: 'meh', date: '' },
   ]);
   assert.match(two, /#2 \[A gb ★2\] meh/);
+});
+
+const pageReview = (id, rating, title, contents) =>
+  JSON.stringify({ $kind: 'Review', id, title, contents, date: '2026-03-31T10:00:00Z', rating, reviewerName: 'someone' });
+const PAGE_HTML = `<html><script type="application/json">{"items":[{"review":${pageReview('111', 2, 'Charged twice', 'They took {two} payments and said "no refunds". Awful.')}},` +
+  `{"review":${pageReview('222', 5, 'Love it', 'Best app ever')}},{"review":${pageReview('333', 3, 'Okay', 'Scanner misses portions')}},` +
+  `{"review":${pageReview('111', 2, 'Charged twice', 'They took {two} payments and said "no refunds". Awful.')}}]}</script></html>`;
+
+test('parseApplePageReviews keeps only 1-3 star reviews, once each, tagged as page reviews', () => {
+  const got = parseApplePageReviews(PAGE_HTML, 'gb');
+  assert.deepEqual(got.map((r) => r.id), ['111', '333']);
+  assert.deepEqual(got[0], {
+    store: 'apple', source: 'page', id: '111', rating: 2, title: 'Charged twice',
+    text: 'They took {two} payments and said "no refunds". Awful.', version: '', date: '2026-03-31T10:00:00Z',
+    author: 'someone', country: 'gb',
+  });
+  assert.ok(!JSON.stringify(got).includes('Best app ever')); // 4-5 star text is never kept
+});
+
+test('parseApplePageReviews returns nothing for pages without review data', () => {
+  assert.deepEqual(parseApplePageReviews('<html>no reviews here</html>', 'us'), []);
+  assert.deepEqual(parseApplePageReviews('{"$kind":"Review","id":"9", broken', 'us'), []);
+  assert.deepEqual(parseApplePageReviews('', 'us'), []);
+});
+
+test('formatDigestMd marks App Store page reviews as A-page', () => {
+  const md = formatDigestMd('Cal AI', [{ store: 'apple', source: 'page', rating: 1, title: 'Scam', text: 'Charged', date: '2026-03-31' }]);
+  assert.match(md, /#1 \[A-page ★1 2026-03-31\] Scam — Charged/);
 });

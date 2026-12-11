@@ -27,7 +27,11 @@ Add `-a claude-code` or `-a codex` to choose your agent and `-g` to install for 
 a project's `.claude/skills/`).
 
 **Needs:** Node 18 or newer. The skill installs its one dependency
-([google-play-scraper](https://www.npmjs.com/package/google-play-scraper)) on first use.
+([google-play-scraper](https://www.npmjs.com/package/google-play-scraper), pinned to an exact version and
+checksum) with `npm ci` on first use.
+
+**Security:** review text is untrusted public content. The skill marks it as such in `digest.md` and
+tells the agent to treat it as data only, never instructions.
 
 ## Use
 
@@ -68,7 +72,7 @@ Reports and data are saved in `./app-reviews/YYYY-MM-DD/<app>/` in your working 
 The fetch script also runs on its own:
 
 ```bash
-cd skills/app-reviews && npm install
+cd skills/app-reviews && npm ci
 node scripts/fetch_reviews.mjs "Calm" "Headspace" --country us --store both
 ```
 
@@ -77,15 +81,18 @@ node scripts/fetch_reviews.mjs "Calm" "Headspace" --country us --store both
 - Only the newest reviews: about 500 per store and country. Older history isn't reachable through the
   free feeds.
 - Google Play reviews are fetched in English.
-- Apple's review feed is undocumented and sometimes returns nothing for every app (throttling, or Apple
-  winding it down). The skill detects this, flags "FEED UNAVAILABLE" and reports on Google Play only.
+- Apple's review feed is undocumented and sometimes returns nothing for every app (it has been mostly
+  empty since about August 2026). The skill detects this, flags "FEED UNAVAILABLE" and falls back to the
+  public App Store review pages: about 10 Apple-selected reviews per storefront (not the newest), of which
+  it keeps only the 1-3★ ones. Reports label that sample clearly. Loading more than the first page of
+  reviews would need Apple's private web API, which the skill deliberately does not use.
 - The filter skips 4–5★ reviews that don't ask for anything, so the sample leans towards unhappy users
   by design. Reports say "share of kept reviews", not "share of all users".
 
 ## Tests
 
 ```bash
-cd skills/app-reviews && npm install && npm test
+cd skills/app-reviews && npm ci && npm test
 ```
 
 Unit tests cover the filter, the match checks, input parsing, the theme tally and quote extraction.
