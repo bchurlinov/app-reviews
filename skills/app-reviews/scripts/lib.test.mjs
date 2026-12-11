@@ -1,0 +1,154 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  isRequest, toDigest, computeStats, matchConfidence,
+  parseInput, normalizeAppleEntries, slugify,
+} from './lib.mjs';
+
+const r = (rating, text, extra = {}) => ({
+  store: 'apple', id: String(Math.random()), rating, title: '', text,
+  version: '1.0', date: '2026-12-01T00:00:00Z', author: 'a', ...extra,
+});
+
+test('isRequest detects feature-request phrasing', () => {
+  for (const t of [
+    'I wish it had dark mode',
+    'Please add a widget',
+    'It would be nice to export data',
+    'You should add Apple Watch support',
+    'Missing offline mode',
+    'Can you add sleep stories for kids?',
+    'Need to be able to sync with Garmin',
+    'Bring back the old timer!',
+  ]) assert.equal(isRequest(t), true, t);
+});
+
+test('isRequest ignores plain praise and complaints', () => {
+  for (const t of ['Love this app, five stars', 'Crashes every time I open it', 'Great value'])
+    assert.equal(isRequest(t), false, t);
+});
+
+test('toDigest keeps low ratings and requests, drops praise and dupes', () => {
+  const input = [
+    r(5, 'Love it so much'),
+    r(5, 'Great app but I wish it had a widget'),
+    r(2, 'Too expensive for what it is'),
+    r(2, 'Too expensive for what it is  '),
+    r(3, 'Meh'),
+    r(4, 'Fine'),
+  ];
+  const d = toDigest(input);
+  assert.deepEqual(d.map((x) => x.text.trim()), [
+    'Great app but I wish it had a widget',
+    'Too expensive for what it is',
+    'Meh',
+  ]);
+});
+
+test('computeStats counts distribution, kept and low-rating versions', () => {
+  const all = [r(1, 'bad', { version: '2.0' }), r(2, 'meh', { version: '2.0' }), r(5, 'ok', { version: '1.9', date: '2026-11-01T00:00:00Z' })];
+  const s = computeStats(all, toDigest(all));
+  assert.equal(s.fetched, 3);
+  assert.equal(s.kept, 2);
+  assert.deepEqual(s.rating_distribution, { 1: 1, 2: 1, 3: 0, 4: 0, 5: 1 });
+  assert.deepEqual(s.low_rating_versions, { '2.0': 2 });
+  assert.equal(s.date_range.from.slice(0, 10), '2026-11-01');
+  assert.equal(s.date_range.to.slice(0, 10), '2026-12-01');
+});
+
+test('matchConfidence', () => {
+  assert.equal(matchConfidence('calm', 'Calm'), 'high');
+  assert.equal(matchConfidence('headspace', 'Headspace: Sleep & Meditation'), 'high');
+  assert.equal(matchConfidence('calm', 'Headspace: Sleep & Meditation'), 'low');
+  assert.equal(matchConfidence('sleep cycle tracker', 'Sleep Cycle: Sleep Tracker'), 'high');
+});
+
+test('parseInput handles ids, urls, package names and plain names', () => {
+  assert.deepEqual(parseInput('571800810'), { apple_id: '571800810' });
+  assert.deepEqual(parseInput('https://apps.apple.com/us/app/calm/id571800810'), { apple_id: '571800810' });
+  assert.deepEqual(parseInput('https://play.google.com/store/apps/details?id=com.calm.android&hl=en'), { google_id: 'com.calm.android' });
+  assert.deepEqual(parseInput('com.calm.android'), { google_id: 'com.calm.android' });
+  assert.deepEqual(parseInput('Calm'), { name: 'Calm' });
+  assert.deepEqual(parseInput('Sleep Cycle'), { name: 'Sleep Cycle' });
+});
+
+test('normalizeAppleEntries copes with missing, single and array entries', () => {
+  const e = {
+    id: { label: '1' }, title: { label: 'T' }, content: { label: 'Body' },
+    'im:rating': { label: '2' }, 'im:version': { label: '3.1' },
+    updated: { label: '2026-12-01T00:00:00-07:00' }, author: { name: { label: 'Bob' } },
+  };
+  assert.deepEqual(normalizeAppleEntries({ feed: {} }), []);
+  const one = normalizeAppleEntries({ feed: { entry: e } });
+  assert.equal(one.length, 1);
+  assert.deepEqual(one[0], { store: 'apple', id: '1', rating: 2, title: 'T', text: 'Body', version: '3.1', date: '2026-12-01T00:00:00-07:00', author: 'Bob' });
+  assert.equal(normalizeAppleEntries({ feed: { entry: [e, e] } }).length, 2);
+});
+
+test('slugify', () => {
+  assert.equal(slugify('Headspace: Sleep & Meditation'), 'headspace-sleep-meditation');
+});
+
+import { developerMatch, formatDigestMd } from './lib.mjs';
+
+test('developerMatch compares developer names across stores', () => {
+  assert.equal(developerMatch('Calm.com', 'Calm.com, Inc.'), true);
+  assert.equal(developerMatch('Headspace Inc.', 'Headspace for Meditation, Mindfulness and Sleep'), true);
+  assert.equal(developerMatch('Overcast Radio, LLC', 'sameerasw.com'), false);
+  assert.equal(developerMatch('Apps Inc', 'Mobile Apps LLC'), false);
+});
+
+test('formatDigestMd writes one numbered line per review with REQ marker', () => {
+  const md = formatDigestMd('Calm', [
+    { store: 'apple', rating: 1, title: 'Bad', text: 'Crashes\non launch', version: '7.4', date: '2026-12-01T00:00:00Z', is_request: false },
+    { store: 'google', rating: 5, title: '', text: 'I wish it had a widget', version: '', date: '2026-12-02T00:00:00Z', is_request: true },
+  ]);
+  assert.match(md, /^# Calm/);
+  assert.match(md, /#1 \[A ★1 v7\.4 2026-12-01\] Bad — Crashes on launch/);
+  assert.match(md, /#2 \[G ★5 2026-12-02 REQ\] I wish it had a widget/);
+});
+
+import { mergeReviews, extractQuotes, tallyThemes, formatTallyMd } from './lib.mjs';
+
+test('mergeReviews drops the same review seen in two countries', () => {
+  const a = [{ store: 'apple', id: '1', text: 'x' }, { store: 'apple', id: '2', text: 'y' }];
+  const b = [{ store: 'apple', id: '2', text: 'y' }, { store: 'apple', id: '3', text: 'z' }];
+  assert.deepEqual(mergeReviews(a, b).map((r) => r.id), ['1', '2', '3']);
+});
+
+test('extractQuotes separates blockquotes from inline quotes and skips app titles', () => {
+  const md = [
+    '> "The app crashes every single night" — #3, App Store ★1',
+    'Users say the paywall is "almost everything is locked now" and that "Runna: Running Plans & Coach" is pricey.',
+    'Strava matched "Strava" by Strava Inc and "Nike Run Club" by Nike.',
+    'Short "too short" quotes are ignored.',
+  ].join('\n');
+  const q = extractQuotes(md, ['Runna: Running Plans & Coach']);
+  assert.deepEqual(q.block, ['The app crashes every single night']);
+  assert.deepEqual(q.inline, ['almost everything is locked now']);
+});
+
+test('tallyThemes counts ids, splits stores, finds the usual star rating and bad ids', () => {
+  const digest = [
+    { store: 'apple', rating: 1 }, { store: 'google', rating: 1 }, { store: 'apple', rating: 2 }, { store: 'google', rating: 5, is_request: true },
+  ];
+  const t = tallyThemes(digest, { complaints: { Crashes: [1, 2, 3], Price: [3] }, requests: { Widget: [4, 9] }, unspecified: [] });
+  assert.equal(t.kept, 4);
+  assert.deepEqual(t.complaints[0], { name: 'Crashes', count: 3, share: 75, apple: 2, google: 1, mostly: '1★', invalid: [] });
+  assert.equal(t.complaints[1].name, 'Price');
+  assert.deepEqual(t.requests[0].invalid, [9]);
+  assert.equal(t.requests[0].count, 1);
+  assert.equal(t.unassigned, 0);
+  const md = formatTallyMd(t);
+  assert.match(md, /\| 1 \| Crashes \| 3 \| 75\.0% \| A 2 \/ G 1 \| 1★ \|/);
+});
+
+test('formatDigestMd shows the App Store country only when several were fetched', () => {
+  const one = formatDigestMd('X', [{ store: 'apple', country: 'us', rating: 1, title: '', text: 'bad', date: '' }]);
+  assert.match(one, /#1 \[A ★1\] bad/);
+  const two = formatDigestMd('X', [
+    { store: 'apple', country: 'us', rating: 1, title: '', text: 'bad', date: '' },
+    { store: 'apple', country: 'gb', rating: 2, title: '', text: 'meh', date: '' },
+  ]);
+  assert.match(two, /#2 \[A gb ★2\] meh/);
+});

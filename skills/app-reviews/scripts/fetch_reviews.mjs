@@ -1,0 +1,226 @@
+#!/usr/bin/env node
+// Fetch recent App Store + Google Play reviews for one or more apps, filter them to
+// complaints and feature requests, and write raw + digest + stats JSON per app.
+//
+// Usage:
+//   node fetch_reviews.mjs "Calm" "Headspace" [--country us | --country us,gb,ca]
+//                          [--store both|apple|google] [--limit 500] [--min-apple 300] [--no-expand]
+//                          [--out ./app-reviews]
+// The App Store feed returns at most ~500 reviews per country. When the listed countries give fewer
+// than --min-apple App Store reviews, more English-language storefronts are added (gb, ca, au, ie, nz, in)
+// until the minimum is met, unless --no-expand is given.
+// Inputs may be names, App Store IDs/URLs, or Play package names/URLs.
+// To pin one app across both stores, join the two with "|":  "571800810|com.calm.android"
+
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import gplay from 'google-play-scraper';
+import {
+  toDigest, computeStats, matchConfidence, parseInput, normalizeAppleEntries, slugify,
+  developerMatch, formatDigestMd, mergeReviews,
+} from './lib.mjs';
+
+const EXPAND_COUNTRIES = ['gb', 'ca', 'au', 'ie', 'nz', 'in'];
+
+function parseArgs(argv) {
+  const opts = { countries: ['us'], store: 'both', limit: 500, minApple: 300, expand: true, out: './app-reviews', apps: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--country' || a === '--countries') opts.countries = argv[++i].toLowerCase().split(',').map((c) => c.trim()).filter(Boolean);
+    else if (a === '--min-apple') opts.minApple = Number(argv[++i]);
+    else if (a === '--no-expand') opts.expand = false;
+    else if (a === '--store') opts.store = argv[++i].toLowerCase();
+    else if (a === '--limit') opts.limit = Number(argv[++i]);
+    else if (a === '--out') opts.out = argv[++i];
+    else if (a === '-h' || a === '--help') { console.log(HELP); process.exit(0); }
+    else opts.apps.push(a);
+  }
+  if (!opts.apps.length) { console.error(HELP); process.exit(2); }
+  opts.country = opts.countries[0];
+  if (!['both', 'apple', 'google'].includes(opts.store)) { console.error('--store must be both, apple or google'); process.exit(2); }
+  return opts;
+}
+
+const HELP = 'Usage: node fetch_reviews.mjs "<app>" ["<app>" ...] [--country us[,gb,...]] [--store both|apple|google] [--limit 500] [--min-apple 300] [--no-expand] [--out ./app-reviews]';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function withRetry(fn, label, tries = 3) {
+  let last;
+  for (let i = 0; i < tries; i++) {
+    try { return await fn(); } catch (e) {
+      last = e;
+      if (i < tries - 1) await sleep(1000 * 2 ** i);
+    }
+  }
+  throw new Error(`${label}: ${last?.message || last}`);
+}
+
+async function getJson(url) {
+  const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (app-reviews skill)' } });
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  const text = await res.text();
+  return text.trim() ? JSON.parse(text) : {};
+}
+
+// ---------- Apple ----------
+async function resolveApple(input, country) {
+  if (input.apple_id) {
+    const j = await withRetry(() => getJson(`https://itunes.apple.com/lookup?id=${input.apple_id}&country=${country}`), 'apple lookup');
+    const a = j.results?.[0];
+    return a ? { id: String(a.trackId), title: a.trackName, developer: a.artistName, rating_count: a.userRatingCount, rating: a.averageUserRating, confidence: 'high' } : null;
+  }
+  if (!input.name) return null;
+  const j = await withRetry(() => getJson(`https://itunes.apple.com/search?term=${encodeURIComponent(input.name)}&entity=software&country=${country}&limit=5`), 'apple search');
+  const results = j.results || [];
+  // Prefer the first result whose title matches the query; fall back to the top result.
+  const a = results.find((x) => matchConfidence(input.name, x.trackName) === 'high') || results[0];
+  if (!a) return null;
+  return {
+    id: String(a.trackId), title: a.trackName, developer: a.artistName,
+    rating_count: a.userRatingCount, rating: a.averageUserRating,
+    confidence: matchConfidence(input.name, a.trackName),
+    alternatives: results.filter((x) => x !== a).slice(0, 3).map((x) => `${x.trackName} (${x.artistName}) id${x.trackId}`),
+  };
+}
+
+async function fetchApple(id, country, limit) {
+  const all = [];
+  const pages = Math.min(10, Math.ceil(limit / 50));
+  // The feed randomly serves an empty page (even page 1), so retry empties and only stop after two
+  // empty pages in a row. A short page is not the end either.
+  let emptyRun = 0;
+  for (let p = 1; p <= pages && emptyRun < 2; p++) {
+    const url = `https://itunes.apple.com/${country}/rss/customerreviews/page=${p}/id=${id}/sortby=mostrecent/json`;
+    let batch = [];
+    for (let attempt = 0; attempt < 3 && !batch.length; attempt++) {
+      if (attempt) await sleep(800 * attempt);
+      const j = await withRetry(() => getJson(url), `apple reviews page ${p}`);
+      batch = normalizeAppleEntries(j).map((r) => ({ ...r, country }));
+    }
+    emptyRun = batch.length ? 0 : emptyRun + 1;
+    all.push(...batch);
+    await sleep(300);
+  }
+  return all.slice(0, limit);
+}
+
+// ---------- Google ----------
+async function resolveGoogle(input, country, appleTitle) {
+  if (input.google_id) {
+    const a = await withRetry(() => gplay.app({ appId: input.google_id, country }), 'google app');
+    return { id: a.appId, title: a.title, developer: a.developer, rating_count: a.ratings, rating: a.score, confidence: 'high' };
+  }
+  const term = input.name || appleTitle;
+  if (!term) return null;
+  const results = await withRetry(() => gplay.search({ term, num: 5, country }), 'google search');
+  const a = results.find((x) => matchConfidence(term, x.title) === 'high') || results[0];
+  if (!a) return null;
+  return {
+    id: a.appId, title: a.title, developer: a.developer, rating: a.score,
+    confidence: matchConfidence(term, a.title),
+    alternatives: results.filter((x) => x !== a).slice(0, 3).map((x) => `${x.title} (${x.developer}) ${x.appId}`),
+  };
+}
+
+async function fetchGoogle(appId, country, limit) {
+  const res = await withRetry(() => gplay.reviews({ appId, country, lang: 'en', sort: gplay.sort.NEWEST, num: limit }), 'google reviews');
+  const data = Array.isArray(res) ? res : res.data || [];
+  return data.map((r) => ({
+    store: 'google', id: r.id, rating: Number(r.score), title: r.title || '', text: r.text || '',
+    version: r.version || '', date: r.date ? new Date(r.date).toISOString() : '', author: r.userName || '',
+    thumbs_up: r.thumbsUp ?? 0,
+  }));
+}
+
+// ---------- main ----------
+async function processApp(raw, opts, dateDir) {
+  // "appleId|googleId" lets the caller pin both stores explicitly.
+  const parts = String(raw).split('|').map((s) => s.trim()).filter(Boolean);
+  const input = Object.assign({}, ...parts.map(parseInput));
+  const summary = { input: raw, country: opts.countries.join(','), stores: {} };
+  const reviews = [];
+
+  let apple = null;
+  if (opts.store !== 'google') {
+    try {
+      apple = await resolveApple(input, opts.country);
+      if (!apple) summary.stores.apple = { found: false, note: 'no App Store match' };
+      else {
+        // Fetch every requested country, then top up from other English storefronts if the sample is thin.
+        let rv = [];
+        const byCountry = {};
+        const queue = [...opts.countries];
+        const extra = opts.expand ? EXPAND_COUNTRIES.filter((c) => !opts.countries.includes(c)) : [];
+        const added = [];
+        while (queue.length || (extra.length && rv.length < opts.minApple)) {
+          const c = queue.length ? queue.shift() : extra.shift();
+          if (!opts.countries.includes(c)) added.push(c);
+          const got = await fetchApple(apple.id, c, opts.limit).catch(() => []);
+          const before = rv.length;
+          rv = mergeReviews(rv, got);
+          byCountry[c] = rv.length - before;
+        }
+        reviews.push(...rv);
+        summary.stores.apple = { found: true, ...apple, fetched: rv.length, by_country: byCountry };
+        if (added.length) summary.stores.apple.note = `only ${Object.entries(byCountry).filter(([c]) => opts.countries.includes(c)).reduce((a, [, n]) => a + n, 0)} App Store reviews in ${opts.countries.join(',')}; added ${added.join(',')} to reach ${rv.length}`;
+      }
+    } catch (e) { summary.stores.apple = { found: false, error: e.message }; }
+  }
+
+  if (opts.store !== 'apple' && !(input.apple_id && !input.google_id && !input.name && !apple)) {
+    try {
+      const g = await resolveGoogle(input, opts.country, apple?.title);
+      if (!g) summary.stores.google = { found: false, note: 'no Google Play match' };
+      else {
+        // An App Store ID searched on Play by its Apple title: judge the match against that title.
+        if (!input.name && !input.google_id && apple) g.confidence = matchConfidence(apple.title, g.title);
+        // Same name, different company (e.g. an iOS-only app with a Play look-alike): flag it.
+        if (!input.google_id && apple && !developerMatch(apple.developer, g.developer)) {
+          g.confidence = 'low';
+          g.note = `developer differs from App Store ("${apple.developer}" vs "${g.developer}"); may be a different app`;
+        }
+        const rv = await fetchGoogle(g.id, opts.country, opts.limit);
+        reviews.push(...rv);
+        summary.stores.google = { found: true, ...g, fetched: rv.length };
+      }
+    } catch (e) { summary.stores.google = { found: false, error: e.message }; }
+  }
+
+  const name = apple?.title || summary.stores.google?.title || input.name || raw;
+  const slug = slugify(name.split(/[:\-–—|]/)[0]);
+  const dir = path.join(dateDir, slug);
+  await fs.mkdir(dir, { recursive: true });
+
+  const digest = toDigest(reviews);
+  const stats = { app: name, ...summary, generated_at: new Date().toISOString(), overall: computeStats(reviews, digest), by_store: {} };
+  for (const store of ['apple', 'google']) {
+    const r = reviews.filter((x) => x.store === store);
+    if (r.length) stats.by_store[store] = computeStats(r, digest.filter((x) => x.store === store));
+  }
+  stats.match_confidence = Object.values(summary.stores).some((s) => s.found && s.confidence === 'low') ? 'low' : 'high';
+
+  const write = (f, d) => fs.writeFile(path.join(dir, f), JSON.stringify(d, null, 2));
+  await Promise.all([
+    write('raw-apple.json', reviews.filter((x) => x.store === 'apple')),
+    write('raw-google.json', reviews.filter((x) => x.store === 'google')),
+    write('digest.json', digest),
+    fs.writeFile(path.join(dir, 'digest.md'), formatDigestMd(name, digest)),
+    write('stats.json', stats),
+  ]);
+
+  const line = Object.entries(summary.stores).map(([s, v]) => (v.found
+    ? `${s}: "${v.title}" by ${v.developer} [${v.confidence}] ${v.fetched} reviews${v.note ? ` (${v.note})` : ""}`
+    : `${s}: NOT FOUND (${v.error || v.note})`)).join(' | ');
+  console.log(`• ${raw} → ${line} | digest ${digest.length}/${reviews.length} | match ${stats.match_confidence}\n  ${dir}`);
+  return { dir, stats };
+}
+
+const opts = parseArgs(process.argv.slice(2));
+const dateDir = path.join(opts.out, new Date().toISOString().slice(0, 10));
+const results = [];
+for (const app of opts.apps) results.push(await processApp(app, opts, dateDir));
+console.log(`\nDone. Output folder: ${path.resolve(dateDir)}`);
+if (results.some((r) => r.stats.match_confidence === 'low')) {
+  console.log('WARNING: at least one app matched with LOW confidence. Check the titles above before analysing.');
+}

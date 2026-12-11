@@ -1,0 +1,15 @@
+{
+  "name": "app-reviews-skill",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "google-play-scraper": "^10.1.4"
+  },
+  "description": "Fetch and filter App Store and Google Play reviews for the app-reviews agent skill",
+  "scripts": {
+    "test": "node --test scripts/lib.test.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

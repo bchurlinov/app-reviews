@@ -1,0 +1,52 @@
+{
+  "skill_name": "app-reviews",
+  "evals": [
+    {
+      "id": 1,
+      "name": "calm-single-app",
+      "prompt": "I'm thinking about building a meditation app. Pull the recent reviews for Calm and tell me what users complain about and what they wish it had.",
+      "expected_output": "A per-app report for Calm with complaint and feature-request themes, counts, verbatim quotes, and opportunities.",
+      "files": [],
+      "assertions": [
+        "Report saved as a markdown file",
+        "Complaints and feature requests are separate sections",
+        "Every theme shows a review count",
+        "All quotes are verbatim from fetched reviews",
+        "Has an opportunities / what-to-build section",
+        "Uses both App Store and Google Play reviews"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "running-apps-comparison",
+      "prompt": "Building a running app. Compare the App Store and Google Play reviews for Strava, Nike Run Club and Runna. I want the complaints they all share and features users ask for that none of them deliver.",
+      "expected_output": "Three per-app reports plus a comparison matrix highlighting shared complaints and undelivered requests.",
+      "files": [],
+      "assertions": [
+        "Report saved as a markdown file",
+        "Complaints and feature requests are separate sections",
+        "Every theme shows a review count",
+        "All quotes are verbatim from fetched reviews",
+        "Has an opportunities / what-to-build section",
+        "Uses both App Store and Google Play reviews",
+        "Comparison across all 3 apps (Strava, Nike Run Club, Runna)",
+        "Identifies complaints shared by all three apps"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "overcast-ios-only",
+      "prompt": "check the reviews for Overcast podcast app, what should I fix if I make my own podcast player?",
+      "expected_output": "Report based on App Store reviews only; the unrelated Google Play look-alike is flagged and excluded.",
+      "files": [],
+      "assertions": [
+        "Report saved as a markdown file",
+        "Complaints and feature requests are separate sections",
+        "Every theme shows a review count",
+        "All quotes are verbatim from fetched reviews",
+        "Has an opportunities / what-to-build section",
+        "Google Play look-alike flagged and excluded (App Store only)"
+      ]
+    }
+  ]
+}

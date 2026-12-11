@@ -1,0 +1,4 @@
+node_modules/
+.DS_Store
+# Output the skill writes when run from this folder
+/app-reviews/
