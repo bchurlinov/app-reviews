@@ -26,12 +26,11 @@ Add `-a claude-code` or `-a codex` to choose your agent and `-g` to install for 
 `skills/app-reviews` folder into your agent's skills directory (for Claude Code: `~/.claude/skills/` or
 a project's `.claude/skills/`).
 
-**Needs:** Node 18 or newer. The skill installs its one dependency
-([google-play-scraper](https://www.npmjs.com/package/google-play-scraper), pinned to an exact version and
-checksum) with `npm ci` on first use.
+**Needs:** Node 18 or newer. Nothing else: the scripts have no dependencies and install nothing.
 
 **Security:** review text is untrusted public content. The skill marks it as such in `digest.md` and
-tells the agent to treat it as data only, never instructions.
+tells the agent to treat it as data only, never instructions. All code that runs is in this repo, and
+store answers are only parsed as data, never run as code.
 
 ## Use
 
@@ -73,14 +72,16 @@ Reports and data are saved in `./app-reviews/YYYY-MM-DD/<app>/` in your working 
 The fetch script also runs on its own:
 
 ```bash
-cd skills/app-reviews && npm ci
+cd skills/app-reviews
 node scripts/fetch_reviews.mjs "Calm" "Headspace" --country us --store both
 ```
 
 ## Limits
 
 - The newest reviews only, 500 per store and country by default (`--limit`).
-- Google Play reviews are fetched in English.
+- Google Play reviews are fetched in English, from the same undocumented data the play.google.com pages
+  load. When Google changes the format, the script reports "FETCH FAILED" rather than zero reviews, and
+  `scripts/gplay.mjs` needs an update.
 - Both full App Store sources are undocumented and can break at any time. The reviews endpoint gives no
   app version. If it and the RSS feed both come back empty, the skill flags "FEED UNAVAILABLE" and falls
   back to the public review pages: about 10 Apple-selected reviews per storefront (not the newest), 1-3★
@@ -93,8 +94,9 @@ node scripts/fetch_reviews.mjs "Calm" "Headspace" --country us --store both
 ## Tests
 
 ```bash
-cd skills/app-reviews && npm ci && npm test
+cd skills/app-reviews && npm test
 ```
 
-Unit tests cover the filter, the match checks, input parsing, the theme tally and quote extraction.
+Unit tests cover the filter, the match checks, input parsing, reading Google Play's answers, the theme
+tally and quote extraction. They need no network.
 `evals/evals.json` holds the prompts used to compare the agent with and without the skill.

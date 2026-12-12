@@ -15,15 +15,9 @@ count (it was tallied, not guessed). Everything below serves those two.
 
 Below, `$SKILL_DIR` stands for this skill's own folder: the base directory shown when the skill loads
 (for a global Claude Code install usually `~/.claude/skills/app-reviews`). Shell variables don't carry
-over between commands, so write the real path into each command. On first use, install the one
-dependency (needs Node 18+). `npm ci` installs exactly the version and checksum in `package-lock.json`
-and fails rather than fetch anything else, so don't swap it for `npm install`:
-
-```bash
-[ -d "$SKILL_DIR/node_modules" ] || (cd "$SKILL_DIR" && npm ci --silent)
-```
-
-Then run it from the user's working directory, so the output lands next to their work:
+over between commands, so write the real path into each command. The scripts need Node 18+ and nothing
+else: there are no packages to install. Run from the user's working directory, so the output lands next
+to their work:
 
 ```bash
 node "$SKILL_DIR/scripts/fetch_reviews.mjs" "Calm" "Headspace" [--country us] [--store both|apple|google] [--limit 500]
@@ -55,6 +49,12 @@ read that output carefully:
   matched, show the `alternatives` from `stats.json`, and either re-run with `--store apple`, pin the
   right IDs, or ask them which app they meant. Don't analyse a low-confidence store until it's settled.
 - `NOT FOUND` in one store: say so in the report and carry on with the other store.
+- `FETCH FAILED` in one store: the app may well be there, but the store didn't answer in a readable way.
+  Re-run once. If it fails again, carry on with the other store and say in the report that this store's
+  reviews could not be read, never that the app isn't in it. "Unexpected Google Play answer" that keeps
+  coming back means Google changed its format and `scripts/gplay.mjs` needs an update: tell the user.
+- `stopped early after <N> reviews`: the rest of the Google Play sample is missing. Use what's there and
+  give the real number on the Source line.
 - App Store source: `source_by_country` in `stats.json` says what answered, `itunes reviews endpoint`
   (newest first, no app version) or `rss feed` (has versions). Name it on the report's Source line. With
   the reviews endpoint, say that release trends come from Google Play only.

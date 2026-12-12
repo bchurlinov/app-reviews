@@ -15,12 +15,14 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import gplay from 'google-play-scraper';
 import {
   toDigest, computeStats, matchConfidence, parseInput, normalizeAppleEntries, slugify,
   developerMatch, formatDigestMd, mergeReviews, isAppleFeedDown, parseApplePageReviews,
   appleStorefront, collectAppleRows, firstWithReviews, appleRowsUrl,
 } from './lib.mjs';
+import {
+  appPageUrl, searchUrl, reviewsRequest, parseAppPage, parseSearchPage, parseReviewsPage, collectGoogleReviews,
+} from './gplay.mjs';
 
 const EXPAND_COUNTRIES = ['gb', 'ca', 'au', 'ie', 'nz', 'in'];
 
@@ -134,31 +136,39 @@ async function fetchApplePage(id, country, platform) {
 }
 
 // ---------- Google ----------
+// The page text, or null when Google says the app doesn't exist.
+async function getGoogle(url, init = {}) {
+  const res = await fetch(url, { ...init, headers: { 'User-Agent': 'Mozilla/5.0 (app-reviews skill)' } });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  return res.text();
+}
+
 async function resolveGoogle(input, country, appleTitle) {
   if (input.google_id) {
-    const a = await withRetry(() => gplay.app({ appId: input.google_id, country }), 'google app');
-    return { id: a.appId, title: a.title, developer: a.developer, rating_count: a.ratings, rating: a.score, confidence: 'high' };
+    const a = await withRetry(async () => {
+      const html = await getGoogle(appPageUrl(input.google_id, country));
+      return html === null ? null : parseAppPage(html);
+    }, 'google app');
+    return a && { id: input.google_id, ...a, confidence: 'high' };
   }
   const term = input.name || appleTitle;
   if (!term) return null;
-  const results = await withRetry(() => gplay.search({ term, num: 5, country }), 'google search');
+  const results = (await withRetry(async () => parseSearchPage(await getGoogle(searchUrl(term, country)) ?? ''), 'google search')).slice(0, 5);
   const a = results.find((x) => matchConfidence(term, x.title) === 'high') || results[0];
   if (!a) return null;
   return {
-    id: a.appId, title: a.title, developer: a.developer, rating: a.score,
+    ...a,
     confidence: matchConfidence(term, a.title),
-    alternatives: results.filter((x) => x !== a).slice(0, 3).map((x) => `${x.title} (${x.developer}) ${x.appId}`),
+    alternatives: results.filter((x) => x !== a).slice(0, 3).map((x) => `${x.title} (${x.developer}) ${x.id}`),
   };
 }
 
-async function fetchGoogle(appId, country, limit) {
-  const res = await withRetry(() => gplay.reviews({ appId, country, lang: 'en', sort: gplay.sort.NEWEST, num: limit }), 'google reviews');
-  const data = Array.isArray(res) ? res : res.data || [];
-  return data.map((r) => ({
-    store: 'google', id: r.id, rating: Number(r.score), title: r.title || '', text: r.text || '',
-    version: r.version || '', date: r.date ? new Date(r.date).toISOString() : '', author: r.userName || '',
-    thumbs_up: r.thumbsUp ?? 0,
-  }));
+function fetchGoogle(appId, country, limit) {
+  return collectGoogleReviews((token) => withRetry(async () => {
+    const { url, body } = reviewsRequest(appId, country, token);
+    return parseReviewsPage(await getGoogle(url, { method: 'POST', body }) ?? '');
+  }, 'google reviews'), limit);
 }
 
 // ---------- main ----------
@@ -244,7 +254,8 @@ async function processApp(raw, opts, dateDir) {
           g.confidence = 'low';
           g.note = `developer differs from App Store ("${apple.developer}" vs "${g.developer}"); may be a different app`;
         }
-        const rv = await fetchGoogle(g.id, opts.country, opts.limit);
+        const { reviews: rv, error } = await fetchGoogle(g.id, opts.country, opts.limit);
+        if (error) g.note = [g.note, `stopped early after ${rv.length} reviews: ${error}`].filter(Boolean).join('; ');
         reviews.push(...rv);
         summary.stores.google = { found: true, ...g, fetched: rv.length };
       }
@@ -277,7 +288,7 @@ async function processApp(raw, opts, dateDir) {
 
   const line = Object.entries(summary.stores).map(([s, v]) => (v.found
     ? `${s}: "${v.title}" by ${v.developer} [${v.confidence}] ${v.fetched} reviews${v.note ? ` (${v.note})` : ""}`
-    : `${s}: NOT FOUND (${v.error || v.note})`)).join(' | ');
+    : `${s}: ${v.error ? `FETCH FAILED (${v.error})` : `NOT FOUND (${v.note})`}`)).join(' | ');
   console.log(`• ${raw} → ${line} | digest ${digest.length}/${reviews.length} | match ${stats.match_confidence}\n  ${dir}`);
   return { dir, stats };
 }
